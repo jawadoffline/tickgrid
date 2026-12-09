@@ -56,7 +56,7 @@ public final class ReplayBench {
         if (Benchmark.config.target.equals("decode")) {
             Benchmark decoder = new Benchmark();
             decoder.feed(null);
-            if (Benchmark.failure != null || decoder.received != (long) Benchmark.config.names.length * (1 + BURSTS)) {
+            if (Benchmark.failure != null || !decoder.completeFeed()) {
                 throw new IOException("decoder did not complete the replay", Benchmark.failure);
             }
             String result = String.format(Locale.ROOT, """
@@ -83,6 +83,7 @@ public final class ReplayBench {
         private volatile boolean measuring;
         private volatile boolean sorting = true;
         private long received;
+        private int burstTails;
         private long burstLagNanos;
         private Thread sorter;
 
@@ -202,8 +203,7 @@ public final class ReplayBench {
                     try {
                         stopSorter();
                         if (failure != null) return;
-                        if (received != (long) symbols * (1 + BURSTS)
-                                || received != ingress.submittedCount()
+                        if (!completeFeed() || received != ingress.submittedCount()
                                 || ingress.backlog() != 0 || ingress.rejectedCount() != 0
                                 || store.rowCount() != symbols || viewTimes.getTotalCount() == 0
                                 || frameTimes.getTotalCount() == 0) {
@@ -281,14 +281,24 @@ public final class ReplayBench {
                 try (var input = producer.getInputStream()) {
                     ReplayDecoder reader = ReplayDecoder.open(input, config.decoder.equals("bytes"));
                     while (reader.next(trade)) {
-                        long now = System.nanoTime();
-                        if (received == 0) origin = now;
+                        if (received == 0) origin = System.nanoTime();
                         if (trade.timestamp >= FIRST_BURST_MS) {
                             if (!measuring) {
-                                measureFrom = now;
+                                measureFrom = System.nanoTime();
                                 measuring = true;
                             }
-                            burstLagNanos = Math.max(burstLagNanos, now - origin - trade.timestamp * 1_000_000);
+                            // Arrival time is monotonic within a shared timestamp. The fixture
+                            // emits instruments in order, so the final ID is the worst lag.
+                            if (trade.instrument == config.names.length - 1) {
+                                long now = System.nanoTime();
+                                long expected = FIRST_BURST_MS + (long) burstTails * BURST_INTERVAL_MS;
+                                long expectedRow = (burstTails + 2L) * config.names.length - 1;
+                                if (burstTails >= BURSTS || trade.timestamp != expected || received != expectedRow) {
+                                    throw new IOException("unexpected replay burst tail at timestamp " + trade.timestamp);
+                                }
+                                burstLagNanos = Math.max(burstLagNanos, now - origin - trade.timestamp * 1_000_000);
+                                burstTails++;
+                            }
                         }
                         if (ingress != null && !ingress.submit(trade)) {
                             throw new IOException("rejected input line " + (received + 2));
@@ -305,6 +315,10 @@ public final class ReplayBench {
                 if (producer != null && producer.isAlive()) producer.destroyForcibly();
                 endedAt = System.nanoTime();
             }
+        }
+
+        private boolean completeFeed() {
+            return received == (long) config.names.length * (1 + BURSTS) && burstTails == BURSTS;
         }
 
         private void stopSorter() throws InterruptedException {

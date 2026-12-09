@@ -208,6 +208,35 @@ TickReplay keeps 2 MiB as its default. The 16 MiB setting adds 14 MiB of reusabl
 Both settings produced byte-identical CSV under a 32 MiB JVM heap cap. A separate full-grid
 run at 16 MiB applied every trade and measured 79.73 ms worst receiver lag.
 
+### Timing burst tails instead of every trade
+
+With 16 MiB of read-ahead, JFR sampled both JVMs in pipe I/O and found integer decoding in the
+receiver. An undecoded pipe drain that timed the same burst-end byte offsets took a median of
+7.76 ms across three runs. Increasing output chunks from 64 KiB to 256 KiB made little difference
+in the decode control.
+
+The benchmark had a clock read after every decoded trade. Each generated burst has one timestamp,
+so its maximum lag is attained at its last trade. The receiver now reads the clock at the first
+trade, the start of the measured window, and the four burst tails. It checks each tail's timestamp
+and row number against the fixture. This measures the same maximum with six receiver clock reads
+instead of 2.5 million.
+
+Use the same command at baseline commit `483dd1b` and after the timing change.
+
+```sh
+./gradlew :tickgrid-bench:replayBench -PreplayRows=500000 -PreplaySort=price -PreplayTarget=decode -PreplayReadAheadMiB=16
+```
+
+Five interleaved runs per revision used the same Windows machine, TickReplay 1.1.4 JAR, byte
+decoder, and 2.5-million-trade recording.
+
+| Worst decode-only receiver lag | Clock per trade | Clock at burst tails |
+|---|---:|---:|
+| Median | 42.25 ms | 33.12 ms |
+| Range | 37.26–58.32 ms | 26.20–38.29 ms |
+
+A separate full-grid run passed the same four tail checks and applied all 2.5 million trades.
+
 ## TableView benchmark
 
 Intel HD 620 laptop, JDK 21.0.11, JavaFX 21.0.5, D3D pipeline, 1180x720 window (~45 rows visible).
