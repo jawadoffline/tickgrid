@@ -3,9 +3,9 @@
 ## TickReplay burst benchmark
 
 Run `./gradlew :tickgrid-bench:replayBench` from a JDK 21 desktop session. On Windows use
-`.\gradlew.bat`. The task downloads and verifies the SHA-256 of the TickReplay 1.1.2 release JAR.
-Pass `-PtickReplayJar=/absolute/path/to/tickreplay.jar` to use a verified local copy of 1.1.2, 1.1.1,
-or 1.1.0.
+`.\gradlew.bat`. The task downloads and verifies the SHA-256 of the TickReplay 1.1.3 release JAR.
+Pass `-PtickReplayJar=/absolute/path/to/tickreplay.jar` to use a verified local copy of 1.1.0 through
+1.1.3.
 
 The benchmark warms the grid with one trade per symbol, then streams four bursts 900 ms apart.
 Each burst includes all 120,000 symbols by default. The CSV and its prices are deterministic.
@@ -118,7 +118,7 @@ the reader copied each row into a temporary string. TickReplay 1.1.2 validates m
 in the reusable input buffer and copies them straight into the output batch. Rows split across
 reads use a reusable scratch buffer. The CSV output matched byte for byte on the full recording.
 
-Compare the pinned release with the 1.1.1 JAR supplied through `-PtickReplayJar`. Use
+Compare the 1.1.1 and 1.1.2 JARs using `-PtickReplayJar`. Use
 `-PreplayRows=500000 -PreplaySort=price -PreplayTarget=decode` and separate output directories.
 The table reports medians of three interleaved runs per release on the same Windows machine.
 
@@ -128,6 +128,30 @@ The table reports medians of three interleaved runs per release on the same Wind
 | Unpaced producer scan with output discarded | 614.82 ms | 412.26 ms |
 
 The decode-only lag ranged from 224.75–260.59 ms before and 198.59–213.83 ms after.
+
+### Overlapping validation and paced output
+
+Separate producer and consumer profiles showed CPU time in CSV validation and batch construction,
+with the producer also sampled in native writes. Direct byte batches reduced main-thread JFR
+`jdk.FileWrite` events from 6,758 to 2,250 in a separate pipe test. That change by itself had
+similar median decode-only lag over five interleaved runs. Combining the delimiter and line scans
+also gave similar lag on its own.
+
+TickReplay 1.1.3 additionally validates and assembles batches on a read-ahead thread, allowing that
+work to overlap the paced writer and pipe transfer. Read-ahead uses up to 2 MiB of reusable batch
+buffers. Both versions emitted byte-identical CSV with the same 2,248 trade flushes under a 32 MiB
+heap cap.
+
+Use `-PreplayRows=500000 -PreplaySort=price -PreplayTarget=decode` with the pinned release and again
+with the 1.1.2 JAR supplied through `-PtickReplayJar`.
+
+| Worst decode-only receiver lag | TickReplay 1.1.2 | TickReplay 1.1.3 |
+|---|---:|---:|
+| Median across three interleaved runs | 220.84 ms | 159.00 ms |
+| Range | 218.24–248.09 ms | 142.42–169.76 ms |
+
+Each run used the same 2.5-million-trade recording. A separate full-grid run with 1.1.3 applied every
+trade, measured 208.70 ms worst receiver lag, and recorded seven drain-budget expirations.
 
 ## TableView benchmark
 
