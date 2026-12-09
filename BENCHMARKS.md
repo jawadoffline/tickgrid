@@ -3,9 +3,9 @@
 ## TickReplay burst benchmark
 
 Run `./gradlew :tickgrid-bench:replayBench` from a JDK 21 desktop session. On Windows use
-`.\gradlew.bat`. The task downloads and verifies the SHA-256 of the TickReplay 1.1.3 release JAR.
+`.\gradlew.bat`. The task downloads and verifies the SHA-256 of the TickReplay 1.1.4 release JAR.
 Pass `-PtickReplayJar=/absolute/path/to/tickreplay.jar` to use a verified local copy of 1.1.0 through
-1.1.3.
+1.1.4.
 
 The benchmark warms the grid with one trade per symbol, then streams four bursts 900 ms apart.
 Each burst includes all 120,000 symbols by default. The CSV and its prices are deterministic.
@@ -18,6 +18,8 @@ Use `-PreplayIngress=keyed` for the String-keyed feed, or `-PreplayTarget=decode
 same CSV decoder with no grid attached. Grid runs default to fixed slots.
 Both targets default to the reusable byte decoder. Use `-PreplayDecoder=lines` for the original
 line decoder and to reproduce the experiments before the decoder comparison below.
+With TickReplay 1.1.4, use `-PreplayReadAheadMiB=16` to try a larger read-ahead window
+in paced buffered mode. The default is 2 MiB.
 
 Results go to `tickgrid-bench/build/replay-bench` or the directory set by `-PreplayOutput`.
 Use separate directories for repeated or comparative runs.
@@ -180,6 +182,31 @@ TickReplay 1.1.3 JAR. Five interleaved runs per mode on the same Windows machine
 A field-by-field check matched all 2.5 million decoded trades. The byte decoder's follow-up
 profile recorded zero allocation samples in the feed stacks. A separate full-grid smoke run
 applied every trade, with 125.12 ms worst receiver lag and 41 drain-budget expirations.
+
+### Sizing read-ahead for 500,000-trade bursts
+
+After switching to byte decoding, a raw-pipe control that timed the same burst-end byte offsets
+had a median of 46.87 ms. The receiver's integer loop led its sampled Java CPU work, but a tighter
+loop gave similar median lag in five interleaved trials. A 500,000-trade burst in this recording
+is about 10 MiB of CSV. Increasing read-ahead let the producer validate and prepare a whole
+burst during the gap, reducing the work that had to overlap delivery.
+
+```sh
+./gradlew :tickgrid-bench:replayBench -PreplayRows=500000 -PreplaySort=price -PreplayTarget=decode -PreplayReadAheadMiB=2
+./gradlew :tickgrid-bench:replayBench -PreplayRows=500000 -PreplaySort=price -PreplayTarget=decode -PreplayReadAheadMiB=16
+```
+
+Five interleaved runs per setting used the same TickReplay 1.1.4 JAR, byte decoder, and
+2.5-million-trade recording on the same Windows machine.
+
+| Worst decode-only receiver lag | 2 MiB | 16 MiB |
+|---|---:|---:|
+| Median | 66.13 ms | 53.06 ms |
+| Range | 61.20–83.56 ms | 48.28–63.72 ms |
+
+TickReplay keeps 2 MiB as its default. The 16 MiB setting adds 14 MiB of reusable batch storage.
+Both settings produced byte-identical CSV under a 32 MiB JVM heap cap. A separate full-grid
+run at 16 MiB applied every trade and measured 79.73 ms worst receiver lag.
 
 ## TableView benchmark
 

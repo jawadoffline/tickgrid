@@ -94,4 +94,5 @@ tasks.register<JavaExec>("replayBench") {
         jvmArgs("-XX:StartFlightRecording=filename=$it,settings=profile,dumponexit=true")
     }
     providers.gradleProperty("replayProducerJfr").orNull?.let { systemProperty("replay.producerJfr", it) }
+    providers.gradleProperty("replayReadAheadMiB").orNull?.let { systemProperty("replay.readAheadMiB", it) }
 }

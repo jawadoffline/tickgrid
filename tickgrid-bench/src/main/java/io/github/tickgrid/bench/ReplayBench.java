@@ -38,11 +38,12 @@ import java.util.concurrent.locks.LockSupport;
 
 /** A TickReplay producer process feeding the real TickGrid control on a JavaFX desktop. */
 public final class ReplayBench {
-    private static final String VERSION = "1.1.3";
+    private static final String VERSION = "1.1.4";
     private static final String RELEASE = "https://github.com/jawadoffline/tickreplay/releases/download/v"
             + VERSION + "/tickreplay.jar";
-    private static final String SHA256 = "021fc2fcdd2227e0f88fba3b355167201da22285233ce4616ac9132da58f1ead";
+    private static final String SHA256 = "bdf5b7794314630ce805d43cbcce5c63f61b8d60a0d471ea5df4a6700dcf93f0";
     private static final Map<String, String> BASELINES = Map.of(
+            "021fc2fcdd2227e0f88fba3b355167201da22285233ce4616ac9132da58f1ead", "1.1.3",
             "1bf39df2ceece4ec455ad983997ff5ec686e0c600cc7b1b434ae54446562b391", "1.1.2",
             "6a104477454b6c9d11f4e7df2a6b1397f095300342997dd8e9f4a59f25d066ba", "1.1.1",
             "c69aba604edf3aaa0f2f878c0d3acd91453e340281df7cd0acbf50355ea2a1ef", "1.1.0");
@@ -269,6 +270,8 @@ public final class ReplayBench {
             }
             command.addAll(List.of("-jar", config.jar.path.toString(), "--report"));
             if (config.flush.equals("each")) command.add("--flush-each");
+            String readAhead = System.getProperty("replay.readAheadMiB");
+            if (readAhead != null) command.addAll(List.of("--read-ahead-mib", readAhead));
             command.add(config.csv.toString());
             try {
                 producer = new ProcessBuilder(command)
