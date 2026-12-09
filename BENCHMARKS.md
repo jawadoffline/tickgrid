@@ -57,6 +57,29 @@ the default buffered replay. On the same Windows machine, three runs at each rev
 median view-recompute p95 of **10.61 ms before and 3.71 ms after**. Median JavaFX pulse p95 was
 16.55 ms before and 16.49 ms after. TickGrid applied all 600,000 updates in every run.
 
+### 500,000 trades per burst
+
+```sh
+./gradlew :tickgrid-bench:replayBench -PreplayRows=500000 -PreplaySort=price
+```
+
+This generates 2.5 million trades, with four bursts of 500,000 trades. A baseline JFR recording
+at `353906f` put 17 of 32 view-thread execution samples in the radix scatter loop. The sort now
+packs a 24-bit key offset and 32-bit slot into one word. Each scatter writes one destination
+array, and the packing pass builds all the histograms before sorting.
+
+Medians of three runs per revision on the same Windows machine, using identical CSV input.
+
+| Metric | Before | After |
+|---|---:|---:|
+| View recompute p50 | 13.39 ms | 10.31 ms |
+| View recompute p95 | 19.64 ms | 13.75 ms |
+| JavaFX pulse p95 | 16.33 ms | 16.05 ms |
+| Worst delay at the receiver | 586.16 ms | 577.62 ms |
+
+TickGrid applied every trade, and no measured pulse reached the drain budget. Run-level
+view-recompute p95 ranged from 16.38–21.19 ms before and 12.70–23.68 ms after.
+
 ## TableView benchmark
 
 Intel HD 620 laptop, JDK 21.0.11, JavaFX 21.0.5, D3D pipeline, 1180x720 window (~45 rows visible).

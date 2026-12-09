@@ -89,23 +89,26 @@ class PrimitiveSortTest {
 
     @Test
     void radixPathPreservesStableOrderAcrossSignedNarrowRanges() {
-        assertMatchesStableOrder(-35_000, 256, false, false);
-        assertMatchesStableOrder(-35_000, 256, true, false);
-        assertMatchesStableOrder(-35_000, 65_536, false, false);
-        assertMatchesStableOrder(Long.MIN_VALUE, 131_070, true, false);
-        assertMatchesStableOrder(Long.MAX_VALUE - 131_071, 131_071, false, false);
-        assertMatchesStableOrder(-35_000, 0xFF_FFFF, true, false);
-        assertMatchesStableOrder(-35_000, 256, false, true);
+        int[] counts = new int[PrimitiveSort.RADIX_COUNTS_SIZE];
+        assertMatchesStableOrder(-35_000, 255, false, false, counts);
+        assertMatchesStableOrder(-35_000, 256, true, false, counts);
+        assertMatchesStableOrder(-35_000, 65_536, false, false, counts);
+        assertMatchesStableOrder(Long.MIN_VALUE, 131_070, true, false, counts);
+        assertMatchesStableOrder(Long.MAX_VALUE - 131_071, 131_071, false, false, counts);
+        assertMatchesStableOrder(-35_000, 0xFF_FFFF, true, false, counts);
+        assertMatchesStableOrder(-35_000, 255, false, false, counts);
+        assertMatchesStableOrder(-35_000, 256, false, true, counts);
     }
 
-    private static void assertMatchesStableOrder(long base, int span, boolean descending, boolean fullRange) {
+    private static void assertMatchesStableOrder(long base, int span, boolean descending, boolean fullRange,
+                                                 int[] counts) {
         int n = 5000;
         long[] keys = new long[n + 1];
         int[] slots = new int[n + 1];
         var random = new Random(45);
         for (int i = 0; i < n; i++) {
             keys[i] = base + random.nextInt(31) * (long) span / 30;
-            slots[i] = i;
+            slots[i] = Integer.MIN_VALUE + i;
         }
         if (fullRange) {
             keys[0] = Long.MAX_VALUE;
@@ -114,10 +117,9 @@ class PrimitiveSortTest {
         keys[n] = 123;
         slots[n] = -1;
         long[] original = keys.clone();
-        PrimitiveSort.sort(keys, slots, n, new long[n], new int[n], descending,
-                new int[PrimitiveSort.RADIX_BUCKETS]);
+        PrimitiveSort.sort(keys, slots, n, new long[n], new int[n], descending, counts);
         for (int i = 0; i < n; i++) {
-            assertEquals(original[slots[i]], keys[i]);
+            assertEquals(original[slots[i] - Integer.MIN_VALUE], keys[i]);
             if (i > 0) {
                 assertTrue(descending ? keys[i - 1] >= keys[i] : keys[i - 1] <= keys[i]);
                 if (keys[i - 1] == keys[i]) assertTrue(slots[i - 1] < slots[i]);

@@ -52,7 +52,7 @@ public final class ViewModel {
     private final int[] slotScratch;
     private final long[] keys;
     private final long[] keyScratch;
-    private final int[] radixCounts = new int[PrimitiveSort.RADIX_BUCKETS];
+    private final int[] radixCounts = new int[PrimitiveSort.RADIX_COUNTS_SIZE];
     private long lastRecomputeNanos = Long.MIN_VALUE / 4;
     private long generation;
     private int[] dictRank = new int[0];

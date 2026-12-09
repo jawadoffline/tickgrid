@@ -21,7 +21,9 @@ import java.util.Arrays;
  * The view model also supplies byte counts for a radix path on large inputs with a narrow key range.
  */
 public final class PrimitiveSort {
-    static final int RADIX_BUCKETS = 256;
+    private static final int RADIX_BUCKETS = 256;
+    private static final int RADIX_MASK = RADIX_BUCKETS - 1;
+    static final int RADIX_COUNTS_SIZE = 3 * RADIX_BUCKETS;
     private static final int RADIX_MIN_ROWS = 4096;
     // Three byte passes cover this span, including when the range crosses zero.
     private static final long RADIX_MAX_SPAN = 0xFF_FFFFL;
@@ -59,7 +61,7 @@ public final class PrimitiveSort {
             }
             long span = max - min;
             if (Long.compareUnsigned(span, RADIX_MAX_SPAN) <= 0) {
-                radixSort(keys, slots, n, keyScratch, slotScratch, descending, min, max, span, radixCounts);
+                radixSort(keys, slots, n, keyScratch, descending, min, max, span, radixCounts);
                 return;
             }
         }
@@ -93,45 +95,52 @@ public final class PrimitiveSort {
     }
 
     /**
-     * Up to three stable byte passes. Offsetting by min (or reflecting around max for descending)
-     * also handles narrow ranges at either signed long limit without negating a key.
+     * Pack the 24-bit key offset above the 32-bit slot so each scatter moves one word.
+     * Histogram counts are independent of order, so collect them for all passes during packing.
      */
-    private static void radixSort(long[] keys, int[] slots, int n, long[] keyScratch, int[] slotScratch,
+    private static void radixSort(long[] keys, int[] slots, int n, long[] keyScratch,
                                   boolean descending, long min, long max, long span, int[] counts) {
-        long[] sourceKeys = keys;
-        long[] destKeys = keyScratch;
-        int[] sourceSlots = slots;
-        int[] destSlots = slotScratch;
         long base = descending ? max : min;
-        for (int shift = 0; (span >>> shift) != 0; shift += 8) {
-            Arrays.fill(counts, 0);
-            for (int i = 0; i < n; i++) {
-                long offset = descending ? base - sourceKeys[i] : sourceKeys[i] - base;
-                counts[(int) (offset >>> shift) & 255]++;
+        int passes = (Long.SIZE - Long.numberOfLeadingZeros(span) + Byte.SIZE - 1) / Byte.SIZE;
+        Arrays.fill(counts, 0, passes * RADIX_BUCKETS, 0);
+        for (int i = 0; i < n; i++) {
+            // Subtracting from max reverses the key order without negating signed long keys.
+            int offset = (int) (descending ? base - keys[i] : keys[i] - base);
+            keys[i] = ((long) offset << Integer.SIZE) | Integer.toUnsignedLong(slots[i]);
+            counts[offset & RADIX_MASK]++;
+            if (passes >= 2) {
+                counts[RADIX_BUCKETS + ((offset >>> 8) & RADIX_MASK)]++;
             }
+            if (passes == 3) {
+                counts[2 * RADIX_BUCKETS + (offset >>> 16)]++;
+            }
+        }
+
+        long[] source = keys;
+        long[] destination = keyScratch;
+        for (int pass = 0; pass < passes; pass++) {
+            int histogram = pass * RADIX_BUCKETS;
+            int shift = Integer.SIZE + pass * Byte.SIZE;
             int start = 0;
-            for (int bucket = 0; bucket < RADIX_BUCKETS; bucket++) {
+            for (int bucket = histogram; bucket < histogram + RADIX_BUCKETS; bucket++) {
                 int size = counts[bucket];
                 counts[bucket] = start;
                 start += size;
             }
             for (int i = 0; i < n; i++) {
-                long key = sourceKeys[i];
-                long offset = descending ? base - key : key - base;
-                int dest = counts[(int) (offset >>> shift) & 255]++;
-                destKeys[dest] = key;
-                destSlots[dest] = sourceSlots[i];
+                long entry = source[i];
+                int bucket = histogram + ((int) (entry >>> shift) & RADIX_MASK);
+                destination[counts[bucket]++] = entry;
             }
-            long[] swapKeys = sourceKeys;
-            sourceKeys = destKeys;
-            destKeys = swapKeys;
-            int[] swapSlots = sourceSlots;
-            sourceSlots = destSlots;
-            destSlots = swapSlots;
+            long[] swap = source;
+            source = destination;
+            destination = swap;
         }
-        if (sourceKeys != keys) {
-            System.arraycopy(sourceKeys, 0, keys, 0, n);
-            System.arraycopy(sourceSlots, 0, slots, 0, n);
+        for (int i = 0; i < n; i++) {
+            long entry = source[i];
+            long offset = entry >>> Integer.SIZE;
+            keys[i] = descending ? base - offset : base + offset;
+            slots[i] = (int) entry;
         }
     }
 
