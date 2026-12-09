@@ -1,5 +1,35 @@
 # Frame time, staleness and CPU — TickGrid against TableView
 
+## TickReplay burst benchmark
+
+Run `./gradlew :tickgrid-bench:replayBench` from a JDK 21 desktop session. On Windows use
+`.\gradlew.bat`. The task downloads and verifies the SHA-256 of the TickReplay 1.1.0 release JAR.
+Pass `-PtickReplayJar=/absolute/path/to/tickreplay.jar` to use a local copy of that release.
+
+The benchmark warms the grid with one trade per symbol, then streams four bursts 900 ms apart.
+Each burst includes all 120,000 symbols by default. The CSV and its prices are deterministic.
+The adapter submits from a background thread to the standard TickGrid ingestion and render path.
+Options include `-PreplayRows=1000` for a smoke run, `-PreplaySort=none|symbol|price` to isolate
+sort work, and `-PreplayFlush=each` to compare per-row flushing with the default buffered mode.
+Pass `-PreplayJfr=/absolute/path/to/replay.jfr` to profile the grid JVM.
+
+Results go to `tickgrid-bench/build/replay-bench` or the directory set by `-PreplayOutput`.
+Use separate directories for repeated or comparative runs.
+
+| File | What it measures |
+|---|---|
+| `trades.csv` | The exact input recording, which can also be inspected using TickReplay. |
+| `tickreplay.json` | The producer's report, including schedule lag and output writes. |
+| `frames.csv` | JavaFX pulse intervals, pending slots, applied updates, and drain-budget expirations. |
+| `summary.json` | Receiver lag relative to the first received row, frame p95, and background view-recompute timings. |
+
+View timings cover the complete recompute call, including filtering, key capture, sorting and
+snapshot publication. Applied updates can be fewer than received trades when the same symbol is
+updated twice before a drain. Use the frame trace to distinguish renderer pulse delays from
+background view work. Compare like-for-like runs on the same machine and with the same sort.
+
+## TableView benchmark
+
 Intel HD 620 laptop, JDK 21.0.11, JavaFX 21.0.5, D3D pipeline, 1180x720 window (~45 rows visible).
 3s warmup + 5s measured per rate, each implementation in a fresh JVM. `./bench.sh`
 

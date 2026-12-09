@@ -24,12 +24,16 @@ claim it is answering — nothing here depends on having read it.
 ./gradlew :tickgrid-demo:throughputProbe    rate, allocation, conflation
 ./gradlew :tickgrid-demo:storeProbe         what a capacity actually costs
 ./gradlew :tickgrid-bench:bench          frame time / staleness / CPU vs TableView
+./gradlew :tickgrid-bench:replayBench    replay trade bursts through the JavaFX grid
 ./gradlew :tickgrid-bench:jmh            JMH microbenchmarks, with -prof gc
 ./gradlew :tickgrid-core:verifyJlink     links the module into a runtime image
 ```
 
 Add `-Prows=200 -Prates=100000,1000000` to the bench. Run benchmarks from a quiet machine, never
 from a warm Gradle daemon — the build competes for the cores you are trying to measure.
+
+See the [TickReplay benchmark](BENCHMARKS.md#tickreplay-burst-benchmark) for the recording, metrics,
+and reproduction options.
 
 ### Layout
 

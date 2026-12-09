@@ -73,3 +73,19 @@ tasks.register("bench") {
     description = "Runs the frame-time matrix against every implementation."
     dependsOn(benchRunners)
 }
+
+tasks.register<JavaExec>("replayBench") {
+    group = "verification"
+    description = "Replay a deterministic trade burst through TickGrid and measure the view and frame loop."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "io.github.tickgrid.bench.ReplayBench"
+    systemProperty("replay.rows", providers.gradleProperty("replayRows").getOrElse("120000"))
+    systemProperty("replay.sort", providers.gradleProperty("replaySort").getOrElse("symbol"))
+    systemProperty("replay.flush", providers.gradleProperty("replayFlush").getOrElse("buffered"))
+    systemProperty("replay.output", providers.gradleProperty("replayOutput")
+        .orElse(layout.buildDirectory.dir("replay-bench").map { it.asFile.absolutePath }).get())
+    providers.gradleProperty("tickReplayJar").orNull?.let { systemProperty("replay.jar", it) }
+    providers.gradleProperty("replayJfr").orNull?.let {
+        jvmArgs("-XX:StartFlightRecording=filename=$it,settings=profile,dumponexit=true")
+    }
+}

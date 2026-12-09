@@ -100,3 +100,6 @@ jobs:
         run: |
           xvfb-run --auto-servernum ./gradlew :tickgrid-bench:bench --no-daemon \
             -Pimpls="tickgrid" -Prows=1000 -Prates=50000 -Pseconds=3 -Pwarmup=2
+      - name: TickReplay smoke run
+        run: |
+          xvfb-run --auto-servernum ./gradlew :tickgrid-bench:replayBench --no-daemon -PreplayRows=1000
