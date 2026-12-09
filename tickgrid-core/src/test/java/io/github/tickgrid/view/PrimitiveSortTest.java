@@ -62,6 +62,32 @@ class PrimitiveSortTest {
     }
 
     @Test
+    void leavesAlreadyOrderedPrefixAndScratchUntouched() {
+        for (boolean descending : new boolean[]{false, true}) {
+            long first = descending ? Long.MAX_VALUE : Long.MIN_VALUE;
+            long last = descending ? Long.MIN_VALUE : Long.MAX_VALUE;
+            long[] keys = {first, 0, 0, last, first};
+            int[] slots = {4, 3, 2, 1, 0};
+            long[] keyScratch = {17, 17, 17, 17};
+            int[] slotScratch = {19, 19, 19, 19};
+            PrimitiveSort.sort(keys, slots, 4, keyScratch, slotScratch, descending);
+            assertArrayEquals(new long[]{first, 0, 0, last, first}, keys);
+            assertArrayEquals(new int[]{4, 3, 2, 1, 0}, slots);
+            assertArrayEquals(new long[]{17, 17, 17, 17}, keyScratch);
+            assertArrayEquals(new int[]{19, 19, 19, 19}, slotScratch);
+        }
+    }
+
+    @Test
+    void stillSortsWhenOnlyTheTailIsOutOfOrder() {
+        long[] keys = {1, 2, 3, 4, 2};
+        int[] slots = {10, 11, 12, 13, 14};
+        sort(keys, slots, false);
+        assertArrayEquals(new long[]{1, 2, 2, 3, 4}, keys);
+        assertArrayEquals(new int[]{10, 11, 14, 12, 13}, slots);
+    }
+
+    @Test
     void handlesExtremeValues() {
         long[] keys = {Long.MAX_VALUE, Long.MIN_VALUE, 0, -1, 1};
         int[] slots = {0, 1, 2, 3, 4};

@@ -28,6 +28,24 @@ snapshot publication. Applied updates can be fewer than received trades when the
 updated twice before a drain. Use the frame trace to distinguish renderer pulse delays from
 background view work. Compare like-for-like runs on the same machine and with the same sort.
 
+### Ordered-key optimization
+
+On an i7-10750H Windows machine with JDK 21.0.12, the 600,000-trade symbol-sort replay spent
+10 of 15 sampled view-thread stacks in the primitive merge sort. The input symbols were already
+in lexical order, so the sorted order survived every price burst. An ordered-prefix check now
+skips those merge passes and preserves the original sequence of tied rows.
+
+Medians of three runs before and after, with buffered replay in both cases. To reproduce the
+baseline, run the same task at the benchmark-only commit `3d4370f`.
+
+| Sort | View recompute p95 before | View recompute p95 after | JavaFX pulse p95 before → after |
+|---|---:|---:|---:|
+| Ordered symbol keys | 7.66 ms | 1.36 ms | 16.57 → 16.56 ms |
+| Changing price keys | 10.83 ms | 10.61 ms | 16.53 → 16.55 ms |
+
+TickGrid applied all 600,000 updates in every run. These are view-recompute timings for this
+recording and desktop, rather than end-to-end delivery benchmarks.
+
 ## TableView benchmark
 
 Intel HD 620 laptop, JDK 21.0.11, JavaFX 21.0.5, D3D pipeline, 1180x720 window (~45 rows visible).

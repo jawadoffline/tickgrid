@@ -34,6 +34,9 @@ public final class PrimitiveSort {
         if (keyScratch.length < n || slotScratch.length < n) {
             throw new IllegalArgumentException("scratch too small for n=" + n);
         }
+        // A stable sort leaves an already ordered prefix exactly as it is. Scanning once avoids
+        // copying every key and slot through the full merge tree on repeated view recomputes.
+        if (isOrdered(keys, n, descending)) return;
 
         long[] srcK = keys, dstK = keyScratch;
         int[] srcS = slots, dstS = slotScratch;
@@ -54,6 +57,13 @@ public final class PrimitiveSort {
             System.arraycopy(srcK, 0, keys, 0, n);
             System.arraycopy(srcS, 0, slots, 0, n);
         }
+    }
+
+    private static boolean isOrdered(long[] keys, int n, boolean descending) {
+        for (int i = 1; i < n; i++) {
+            if (descending ? keys[i - 1] < keys[i] : keys[i - 1] > keys[i]) return false;
+        }
+        return true;
     }
 
     private static void merge(long[] srcK, int[] srcS, long[] dstK, int[] dstS,
