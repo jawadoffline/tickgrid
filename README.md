@@ -69,7 +69,7 @@ machine they build on.
 | `demo/ThroughputProbe` | Smoke measurement of rate, allocation and conflation. Not JMH. |
 | `view/ViewModel` | Filter, sort, publish. Owns the recompute; never touches the render thread. |
 | `view/ViewSnapshot` | One frame's immutable render order, with O(1) slot→position. |
-| `view/PrimitiveSort` | Stable merge sort over parallel `long[]`/`int[]`. No boxing. |
+| `view/PrimitiveSort` | Stable sort over parallel `long[]`/`int[]`, with a radix path for large views with narrow keys. |
 | `view/SortPolicy` · `SortSpec` · `RowFilter` | When to reorder, by what, over which rows. |
 | `view/BackgroundRecomputer` | One daemon thread driving the recompute. |
 | `demo/StoreProbe` | Footprint at capacity, and apply-path allocation. |

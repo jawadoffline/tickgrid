@@ -1,7 +1,9 @@
 package io.github.tickgrid.view;
 
+import java.util.Arrays;
+
 /**
- * A stable merge sort over parallel {@code long[]} keys and {@code int[]} slots.
+ * Stable sorting over parallel {@code long[]} keys and {@code int[]} slots.
  *
  * <h2>Why not {@code Arrays.sort}</h2>
  * Sorting an {@code int[]} of slots by an external key needs a comparator, and a comparator needs
@@ -16,8 +18,14 @@ package io.github.tickgrid.view;
  * It also gives a guaranteed O(n log n) rather than a quadratic worst case on adversarial input.
  *
  * <p>The cost is a scratch buffer the size of the input, which the caller owns and reuses.
+ * The view model also supplies byte counts for a radix path on large inputs with a narrow key range.
  */
 public final class PrimitiveSort {
+    static final int RADIX_BUCKETS = 256;
+    private static final int RADIX_MIN_ROWS = 4096;
+    // Three byte passes cover this span, including when the range crosses zero.
+    private static final long RADIX_MAX_SPAN = 0xFF_FFFFL;
+
 
     private PrimitiveSort() {
     }
@@ -30,6 +38,11 @@ public final class PrimitiveSort {
      */
     public static void sort(long[] keys, int[] slots, int n,
                             long[] keyScratch, int[] slotScratch, boolean descending) {
+        sort(keys, slots, n, keyScratch, slotScratch, descending, null);
+    }
+
+    static void sort(long[] keys, int[] slots, int n, long[] keyScratch, int[] slotScratch,
+                     boolean descending, int[] radixCounts) {
         if (n < 2) return;
         if (keyScratch.length < n || slotScratch.length < n) {
             throw new IllegalArgumentException("scratch too small for n=" + n);
@@ -37,6 +50,19 @@ public final class PrimitiveSort {
         // A stable sort leaves an already ordered prefix exactly as it is. Scanning once avoids
         // copying every key and slot through the full merge tree on repeated view recomputes.
         if (isOrdered(keys, n, descending)) return;
+        if (radixCounts != null && n >= RADIX_MIN_ROWS) {
+            long min = keys[0];
+            long max = keys[0];
+            for (int i = 1; i < n; i++) {
+                min = Math.min(min, keys[i]);
+                max = Math.max(max, keys[i]);
+            }
+            long span = max - min;
+            if (Long.compareUnsigned(span, RADIX_MAX_SPAN) <= 0) {
+                radixSort(keys, slots, n, keyScratch, slotScratch, descending, min, max, span, radixCounts);
+                return;
+            }
+        }
 
         long[] srcK = keys, dstK = keyScratch;
         int[] srcS = slots, dstS = slotScratch;
@@ -64,6 +90,49 @@ public final class PrimitiveSort {
             if (descending ? keys[i - 1] < keys[i] : keys[i - 1] > keys[i]) return false;
         }
         return true;
+    }
+
+    /**
+     * Up to three stable byte passes. Offsetting by min (or reflecting around max for descending)
+     * also handles narrow ranges at either signed long limit without negating a key.
+     */
+    private static void radixSort(long[] keys, int[] slots, int n, long[] keyScratch, int[] slotScratch,
+                                  boolean descending, long min, long max, long span, int[] counts) {
+        long[] sourceKeys = keys;
+        long[] destKeys = keyScratch;
+        int[] sourceSlots = slots;
+        int[] destSlots = slotScratch;
+        long base = descending ? max : min;
+        for (int shift = 0; (span >>> shift) != 0; shift += 8) {
+            Arrays.fill(counts, 0);
+            for (int i = 0; i < n; i++) {
+                long offset = descending ? base - sourceKeys[i] : sourceKeys[i] - base;
+                counts[(int) (offset >>> shift) & 255]++;
+            }
+            int start = 0;
+            for (int bucket = 0; bucket < RADIX_BUCKETS; bucket++) {
+                int size = counts[bucket];
+                counts[bucket] = start;
+                start += size;
+            }
+            for (int i = 0; i < n; i++) {
+                long key = sourceKeys[i];
+                long offset = descending ? base - key : key - base;
+                int dest = counts[(int) (offset >>> shift) & 255]++;
+                destKeys[dest] = key;
+                destSlots[dest] = sourceSlots[i];
+            }
+            long[] swapKeys = sourceKeys;
+            sourceKeys = destKeys;
+            destKeys = swapKeys;
+            int[] swapSlots = sourceSlots;
+            sourceSlots = destSlots;
+            destSlots = swapSlots;
+        }
+        if (sourceKeys != keys) {
+            System.arraycopy(sourceKeys, 0, keys, 0, n);
+            System.arraycopy(sourceSlots, 0, slots, 0, n);
+        }
     }
 
     private static void merge(long[] srcK, int[] srcS, long[] dstK, int[] dstS,

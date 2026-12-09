@@ -46,6 +46,17 @@ baseline, run the same task at the benchmark-only commit `3d4370f`.
 TickGrid applied all 600,000 updates in every run. These are view-recompute timings for this
 recording and desktop, rather than end-to-end delivery benchmarks.
 
+### Changing-price optimization
+
+The changing-price run still spent 14 of 18 sampled view-thread stacks inside the merge routine.
+For views with at least 4,096 rows and keys spanning at most 24 bits, TickGrid now uses up to three
+stable byte passes with reusable scratch space. Wider ranges still use the stable merge sort.
+
+To reproduce, use `-PreplaySort=price` at commit `5dc3697` and at the radix implementation, with
+the default buffered replay. On the same Windows machine, three runs at each revision gave
+median view-recompute p95 of **10.61 ms before and 3.71 ms after**. Median JavaFX pulse p95 was
+16.55 ms before and 16.49 ms after. TickGrid applied all 600,000 updates in every run.
+
 ## TableView benchmark
 
 Intel HD 620 laptop, JDK 21.0.11, JavaFX 21.0.5, D3D pipeline, 1180x720 window (~45 rows visible).

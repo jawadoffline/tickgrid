@@ -20,8 +20,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@link ColumnStore#snapshotColumn}. This is not an optimisation. Comparing against the live store
  * lets a comparator see a value change between two comparisons, which violates transitivity — and
  * a sort that detects that throws rather than merely returning a wrong order. One sequential copy
- * makes the contract hold by construction, and the sort itself is a stable primitive merge sort
- * with no boxing (see {@link PrimitiveSort}).
+ * makes the contract hold by construction, and the sort is stable and uses primitive arrays
+ * (see {@link PrimitiveSort}).
  *
  * <h2>Freezing</h2>
  * {@link #setFrozen} suspends reordering during an active pointer gesture, so a row cannot move out
@@ -52,6 +52,7 @@ public final class ViewModel {
     private final int[] slotScratch;
     private final long[] keys;
     private final long[] keyScratch;
+    private final int[] radixCounts = new int[PrimitiveSort.RADIX_BUCKETS];
     private long lastRecomputeNanos = Long.MIN_VALUE / 4;
     private long generation;
     private int[] dictRank = new int[0];
@@ -159,7 +160,7 @@ public final class ViewModel {
 
         if (spec.isSorted() && n > 1) {
             loadKeys(spec.column(), n);
-            PrimitiveSort.sort(keys, slots, n, keyScratch, slotScratch, spec.descending());
+            PrimitiveSort.sort(keys, slots, n, keyScratch, slotScratch, spec.descending(), radixCounts);
         }
 
         lastRecomputeNanos = nowNanos;

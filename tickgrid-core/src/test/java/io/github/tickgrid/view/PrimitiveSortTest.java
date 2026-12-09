@@ -88,6 +88,46 @@ class PrimitiveSortTest {
     }
 
     @Test
+    void radixPathPreservesStableOrderAcrossSignedNarrowRanges() {
+        assertMatchesStableOrder(-35_000, 256, false, false);
+        assertMatchesStableOrder(-35_000, 256, true, false);
+        assertMatchesStableOrder(-35_000, 65_536, false, false);
+        assertMatchesStableOrder(Long.MIN_VALUE, 131_070, true, false);
+        assertMatchesStableOrder(Long.MAX_VALUE - 131_071, 131_071, false, false);
+        assertMatchesStableOrder(-35_000, 0xFF_FFFF, true, false);
+        assertMatchesStableOrder(-35_000, 256, false, true);
+    }
+
+    private static void assertMatchesStableOrder(long base, int span, boolean descending, boolean fullRange) {
+        int n = 5000;
+        long[] keys = new long[n + 1];
+        int[] slots = new int[n + 1];
+        var random = new Random(45);
+        for (int i = 0; i < n; i++) {
+            keys[i] = base + random.nextInt(31) * (long) span / 30;
+            slots[i] = i;
+        }
+        if (fullRange) {
+            keys[0] = Long.MAX_VALUE;
+            keys[n - 1] = Long.MIN_VALUE;
+        }
+        keys[n] = 123;
+        slots[n] = -1;
+        long[] original = keys.clone();
+        PrimitiveSort.sort(keys, slots, n, new long[n], new int[n], descending,
+                new int[PrimitiveSort.RADIX_BUCKETS]);
+        for (int i = 0; i < n; i++) {
+            assertEquals(original[slots[i]], keys[i]);
+            if (i > 0) {
+                assertTrue(descending ? keys[i - 1] >= keys[i] : keys[i - 1] <= keys[i]);
+                if (keys[i - 1] == keys[i]) assertTrue(slots[i - 1] < slots[i]);
+            }
+        }
+        assertEquals(123, keys[n]);
+        assertEquals(-1, slots[n]);
+    }
+
+    @Test
     void handlesExtremeValues() {
         long[] keys = {Long.MAX_VALUE, Long.MIN_VALUE, 0, -1, 1};
         int[] slots = {0, 1, 2, 3, 4};
