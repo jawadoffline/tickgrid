@@ -33,17 +33,20 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 
 /** A TickReplay producer process feeding the real TickGrid control on a JavaFX desktop. */
 public final class ReplayBench {
     private static final String HEADER = "timestamp_ms,symbol,price,quantity";
-    private static final String VERSION = "1.1.1";
+    private static final String VERSION = "1.1.2";
     private static final String RELEASE = "https://github.com/jawadoffline/tickreplay/releases/download/v"
             + VERSION + "/tickreplay.jar";
-    private static final String SHA256 = "6a104477454b6c9d11f4e7df2a6b1397f095300342997dd8e9f4a59f25d066ba";
-    private static final String BASELINE_SHA256 = "c69aba604edf3aaa0f2f878c0d3acd91453e340281df7cd0acbf50355ea2a1ef";
+    private static final String SHA256 = "1bf39df2ceece4ec455ad983997ff5ec686e0c600cc7b1b434ae54446562b391";
+    private static final Map<String, String> BASELINES = Map.of(
+            "6a104477454b6c9d11f4e7df2a6b1397f095300342997dd8e9f4a59f25d066ba", "1.1.1",
+            "c69aba604edf3aaa0f2f878c0d3acd91453e340281df7cd0acbf50355ea2a1ef", "1.1.0");
     private static final int FIRST_BURST_MS = 2400;
     private static final int BURSTS = 4;
     private static final int BURST_INTERVAL_MS = 900;
@@ -253,7 +256,13 @@ public final class ReplayBench {
 
         private void feed(ConflatingIngress<Trade, ?> ingress) {
             var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-            var command = new ArrayList<>(List.of(java, "-jar", config.jar.path.toString(), "--report"));
+            var command = new ArrayList<>(List.of(java));
+            String recording = System.getProperty("replay.producerJfr");
+            if (recording != null) {
+                command.add("-Xlog:jfr+startup=off");
+                command.add("-XX:StartFlightRecording=filename=" + recording + ",settings=profile,dumponexit=true");
+            }
+            command.addAll(List.of("-jar", config.jar.path.toString(), "--report"));
             if (config.flush.equals("each")) command.add("--flush-each");
             command.add(config.csv.toString());
             try {
@@ -331,9 +340,10 @@ public final class ReplayBench {
     private static String verifyJar(byte[] content, boolean allowBaseline) throws Exception {
         String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
         if (SHA256.equals(hash)) return VERSION;
-        if (allowBaseline && BASELINE_SHA256.equals(hash)) return "1.1.0";
+        String baseline = allowBaseline ? BASELINES.get(hash) : null;
+        if (baseline != null) return baseline;
         throw new IOException("TickReplay checksum mismatch for v" + VERSION
-                + (allowBaseline ? " and v1.1.0" : ""));
+                + (allowBaseline ? " or a supported baseline release" : ""));
     }
 
     private record Config(SortSpec sort, String order, String flush, String target, String ingress, Path output,

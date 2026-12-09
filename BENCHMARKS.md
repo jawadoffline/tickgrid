@@ -3,15 +3,17 @@
 ## TickReplay burst benchmark
 
 Run `./gradlew :tickgrid-bench:replayBench` from a JDK 21 desktop session. On Windows use
-`.\gradlew.bat`. The task downloads and verifies the SHA-256 of the TickReplay 1.1.1 release JAR.
-Pass `-PtickReplayJar=/absolute/path/to/tickreplay.jar` to use a verified local copy of 1.1.1 or 1.1.0.
+`.\gradlew.bat`. The task downloads and verifies the SHA-256 of the TickReplay 1.1.2 release JAR.
+Pass `-PtickReplayJar=/absolute/path/to/tickreplay.jar` to use a verified local copy of 1.1.2, 1.1.1,
+or 1.1.0.
 
 The benchmark warms the grid with one trade per symbol, then streams four bursts 900 ms apart.
 Each burst includes all 120,000 symbols by default. The CSV and its prices are deterministic.
 The adapter submits from a background thread to the standard TickGrid ingestion and render path.
 Options include `-PreplayRows=1000` for a smoke run, `-PreplaySort=none|symbol|price` to isolate
 sort work, and `-PreplayFlush=each` to compare per-row flushing with the default buffered mode.
-Pass `-PreplayJfr=/absolute/path/to/replay.jfr` to profile the grid JVM.
+Pass `-PreplayJfr=/absolute/path/to/consumer.jfr` to profile the consumer JVM and
+`-PreplayProducerJfr=/absolute/path/to/producer.jfr` to profile TickReplay.
 Use `-PreplayIngress=keyed` for the String-keyed feed, or `-PreplayTarget=decode` to measure the
 same CSV decoder with no grid attached. Grid runs default to fixed slots.
 
@@ -104,9 +106,28 @@ Each cell is the median worst receiver lag across three runs of identical 2.5-mi
 The pipeline stages run concurrently. The keyed and fixed grid runs each applied 2.5 million trades
 and recorded zero drain-budget expirations during the measured window.
 
-Run `replayBench -PreplayRows=500000 -PreplaySort=price` for the updated pipeline. Supply the
-1.1.0 JAR using `-PtickReplayJar` with `-PreplayIngress=keyed` for the original path. Use
-`-PreplayTarget=decode` with either JAR for the decoder control.
+Run `replayBench -PreplayRows=500000 -PreplaySort=price` with the corresponding JAR supplied using
+`-PtickReplayJar` to reproduce this table. Add `-PreplayIngress=keyed` for the keyed path or
+`-PreplayTarget=decode` for the decoder control.
+
+### Decode-only profiling
+
+The earlier decode-only result was 271 ms. In a fresh profile of both JVMs, the consumer was often
+sampled in native pipe reads. On the producer, symbol checks were the hottest Java frame, and
+the reader copied each row into a temporary string. TickReplay 1.1.2 validates most rows directly
+in the reusable input buffer and copies them straight into the output batch. Rows split across
+reads use a reusable scratch buffer. The CSV output matched byte for byte on the full recording.
+
+Compare the pinned release with the 1.1.1 JAR supplied through `-PtickReplayJar`. Use
+`-PreplayRows=500000 -PreplaySort=price -PreplayTarget=decode` and separate output directories.
+The table reports medians of three interleaved runs per release on the same Windows machine.
+
+| Metric (2.5 million trades) | TickReplay 1.1.1 | TickReplay 1.1.2 |
+|---|---:|---:|
+| Worst decode-only receiver lag | 239.84 ms | 213.01 ms |
+| Unpaced producer scan with output discarded | 614.82 ms | 412.26 ms |
+
+The decode-only lag ranged from 224.75–260.59 ms before and 198.59–213.83 ms after.
 
 ## TableView benchmark
 
