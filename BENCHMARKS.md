@@ -3,8 +3,8 @@
 ## TickReplay burst benchmark
 
 Run `./gradlew :tickgrid-bench:replayBench` from a JDK 21 desktop session. On Windows use
-`.\gradlew.bat`. The task downloads and verifies the SHA-256 of the TickReplay 1.1.0 release JAR.
-Pass `-PtickReplayJar=/absolute/path/to/tickreplay.jar` to use a local copy of that release.
+`.\gradlew.bat`. The task downloads and verifies the SHA-256 of the TickReplay 1.1.1 release JAR.
+Pass `-PtickReplayJar=/absolute/path/to/tickreplay.jar` to use a verified local copy of 1.1.1 or 1.1.0.
 
 The benchmark warms the grid with one trade per symbol, then streams four bursts 900 ms apart.
 Each burst includes all 120,000 symbols by default. The CSV and its prices are deterministic.
@@ -12,6 +12,8 @@ The adapter submits from a background thread to the standard TickGrid ingestion 
 Options include `-PreplayRows=1000` for a smoke run, `-PreplaySort=none|symbol|price` to isolate
 sort work, and `-PreplayFlush=each` to compare per-row flushing with the default buffered mode.
 Pass `-PreplayJfr=/absolute/path/to/replay.jfr` to profile the grid JVM.
+Use `-PreplayIngress=keyed` for the String-keyed feed, or `-PreplayTarget=decode` to measure the
+same CSV decoder with no grid attached. Grid runs default to fixed slots.
 
 Results go to `tickgrid-bench/build/replay-bench` or the directory set by `-PreplayOutput`.
 Use separate directories for repeated or comparative runs.
@@ -27,6 +29,7 @@ View timings cover the complete recompute call, including filtering, key capture
 snapshot publication. Applied updates can be fewer than received trades when the same symbol is
 updated twice before a drain. Use the frame trace to distinguish renderer pulse delays from
 background view work. Compare like-for-like runs on the same machine and with the same sort.
+The sort experiments below used keyed ingress and TickReplay 1.1.0.
 
 ### Ordered-key optimization
 
@@ -79,6 +82,31 @@ Medians of three runs per revision on the same Windows machine, using identical 
 
 TickGrid applied every trade, and no measured pulse reached the drain budget. Run-level
 view-recompute p95 ranged from 16.38–21.19 ms before and 12.70–23.68 ms after.
+
+### Receiver lag at 500,000 trades per burst
+
+The packed-sort experiment above left about 578 ms of worst-case receiver lag. In a fresh control
+set, the same keyed path measured 562 ms and the decoder alone measured 340 ms. JFR showed
+`KeyIndex.getOrCreate` on 65 of 109 adapter execution-sample stacks. The keyed adapter looked
+up the instrument once for its slot and again to intern its display symbol on each trade.
+
+For the fixed universe, the adapter now uses `ConflatingIngress.fixedSlots(...)` and precomputes
+symbol ordinals before replay. A separate producer profile showed the per-row symbol regex as a
+hot path. TickReplay 1.1.1 replaces it with direct ASCII validation.
+
+| Replay pipeline | TickReplay 1.1.0 | TickReplay 1.1.1 |
+|---|---:|---:|
+| Full grid, keyed ingress | 561.63 ms | — |
+| Full grid, fixed slots | 400.66 ms | 314.61 ms |
+| Same decoder without the grid | 340.05 ms | 270.96 ms |
+
+Each cell is the median worst receiver lag across three runs of identical 2.5-million-trade CSVs.
+The pipeline stages run concurrently. The keyed and fixed grid runs each applied 2.5 million trades
+and recorded zero drain-budget expirations during the measured window.
+
+Run `replayBench -PreplayRows=500000 -PreplaySort=price` for the updated pipeline. Supply the
+1.1.0 JAR using `-PtickReplayJar` with `-PreplayIngress=keyed` for the original path. Use
+`-PreplayTarget=decode` with either JAR for the decoder control.
 
 ## TableView benchmark
 

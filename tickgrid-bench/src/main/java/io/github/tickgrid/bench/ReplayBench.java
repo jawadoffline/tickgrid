@@ -39,14 +39,30 @@ import java.util.concurrent.locks.LockSupport;
 /** A TickReplay producer process feeding the real TickGrid control on a JavaFX desktop. */
 public final class ReplayBench {
     private static final String HEADER = "timestamp_ms,symbol,price,quantity";
-    private static final String RELEASE = "https://github.com/jawadoffline/tickreplay/releases/download/v1.1.0/tickreplay.jar";
-    private static final String SHA256 = "c69aba604edf3aaa0f2f878c0d3acd91453e340281df7cd0acbf50355ea2a1ef";
+    private static final String VERSION = "1.1.1";
+    private static final String RELEASE = "https://github.com/jawadoffline/tickreplay/releases/download/v"
+            + VERSION + "/tickreplay.jar";
+    private static final String SHA256 = "6a104477454b6c9d11f4e7df2a6b1397f095300342997dd8e9f4a59f25d066ba";
+    private static final String BASELINE_SHA256 = "c69aba604edf3aaa0f2f878c0d3acd91453e340281df7cd0acbf50355ea2a1ef";
     private static final int FIRST_BURST_MS = 2400;
     private static final int BURSTS = 4;
     private static final int BURST_INTERVAL_MS = 900;
 
     public static void main(String[] args) throws Exception {
         Benchmark.prepare();
+        if (Benchmark.config.target.equals("decode")) {
+            Benchmark decoder = new Benchmark();
+            decoder.feed(null);
+            if (Benchmark.failure != null || decoder.received != (long) Benchmark.config.names.length * (1 + BURSTS)) {
+                throw new IOException("decoder did not complete the replay", Benchmark.failure);
+            }
+            String result = String.format(Locale.ROOT, """
+                    {"target":"decode","tickreplay":"%s","received":%d,"receiver_lag_max_ms":%.3f}
+                    """, Benchmark.config.jar.version, decoder.received, decoder.burstLagNanos / 1e6);
+            Files.writeString(Benchmark.config.output.resolve("summary.json"), result);
+            System.out.print(result);
+            return;
+        }
         Application.launch(Benchmark.class);
         if (!Benchmark.completed) {
             throw new IllegalStateException("replay benchmark failed", Benchmark.failure);
@@ -82,6 +98,14 @@ public final class ReplayBench {
             if (!flush.equals("buffered") && !flush.equals("each")) {
                 throw new IllegalArgumentException("replayFlush must be buffered or each");
             }
+            String target = System.getProperty("replay.target", "grid");
+            if (!target.equals("grid") && !target.equals("decode")) {
+                throw new IllegalArgumentException("replayTarget must be grid or decode");
+            }
+            String ingress = System.getProperty("replay.ingress", "fixed");
+            if (!ingress.equals("fixed") && !ingress.equals("keyed")) {
+                throw new IllegalArgumentException("replayIngress must be fixed or keyed");
+            }
             Path output = Path.of(System.getProperty("replay.output")).toAbsolutePath();
             Files.createDirectories(output);
             Path csv = output.resolve("trades.csv");
@@ -99,7 +123,7 @@ public final class ReplayBench {
                     }
                 }
             }
-            config = new Config(sort, order, flush, output, ensureReplayJar(output), csv, names);
+            config = new Config(sort, order, flush, target, ingress, output, ensureReplayJar(output), csv, names);
         }
 
         @Override
@@ -109,15 +133,7 @@ public final class ReplayBench {
                     .add(ColumnSpec.scaled("last", 2).flashOnChange())
                     .add(ColumnSpec.longs("quantity")).build();
             var store = new ColumnStore(symbols, schema, symbols * 2);
-            var ingress = new ConflatingIngress<Trade, String>(symbols, schema.size(), new RowExtractor<>() {
-                @Override public String key(Trade trade) { return config.names[trade.instrument]; }
-
-                @Override public void extract(Trade trade, long[] row, int base) {
-                    row[base] = store.dictionary().intern(config.names[trade.instrument]);
-                    row[base + 1] = trade.price * 100;
-                    row[base + 2] = trade.quantity;
-                }
-            });
+            var ingress = makeIngress(store, symbols);
             var view = new ViewModel(store);
             view.sortBy(config.sort);
             var grid = new TickGridView(store, view, ingress, GridTheme.dark(), List.of(
@@ -188,10 +204,11 @@ public final class ReplayBench {
                         frames.addFirst("offset_ns,frame_gap_ns,pending,applied,drain_timeouts");
                         Files.write(config.output.resolve("frames.csv"), frames);
                         String result = String.format(Locale.ROOT, """
-                                {"sort":"%s","flush":"%s","received":%d,"applied":%d,\
+                                {"sort":"%s","flush":"%s","ingress":"%s","tickreplay":"%s","received":%d,"applied":%d,\
                                 "peak_pending":%d,"drain_timeouts":%d,"receiver_lag_max_ms":%.3f,\
                                 "frame_p95_ms":%.3f,"view_samples":%d,"view_p50_ms":%.3f,"view_p95_ms":%.3f}
-                                """, config.order, config.flush, received, ingress.appliedCount(),
+                                """, config.order, config.flush, config.ingress, config.jar.version,
+                                received, ingress.appliedCount(),
                                 peakPending, ingress.budgetExpiredCount() - firstExpirations, burstLagNanos / 1e6,
                                 frameTimes.getValueAtPercentile(95) / 1e6, viewTimes.getTotalCount(),
                                 viewTimes.getValueAtPercentile(50) / 1e6, viewTimes.getValueAtPercentile(95) / 1e6);
@@ -207,9 +224,36 @@ public final class ReplayBench {
             }.start();
         }
 
-        private void feed(ConflatingIngress<Trade, String> ingress) {
+        private static ConflatingIngress<Trade, ?> makeIngress(ColumnStore store, int symbols) {
+            if (config.ingress.equals("fixed")) {
+                int[] ordinals = new int[symbols];
+                for (int i = 0; i < symbols; i++) ordinals[i] = store.dictionary().intern(config.names[i]);
+                return ConflatingIngress.fixedSlots(symbols, store.columnCount(), new ConflatingIngress.FixedSlotExtractor<>() {
+                    @Override public int slot(Trade trade) { return trade.instrument; }
+
+                    @Override public void extract(Trade trade, long[] row, int base) {
+                        writeTrade(trade, row, base, ordinals[trade.instrument]);
+                    }
+                });
+            }
+            return new ConflatingIngress<>(symbols, store.columnCount(), new RowExtractor<Trade, String>() {
+                @Override public String key(Trade trade) { return config.names[trade.instrument]; }
+
+                @Override public void extract(Trade trade, long[] row, int base) {
+                    writeTrade(trade, row, base, store.dictionary().intern(config.names[trade.instrument]));
+                }
+            });
+        }
+
+        private static void writeTrade(Trade trade, long[] row, int base, int ordinal) {
+            row[base] = ordinal;
+            row[base + 1] = trade.price * 100;
+            row[base + 2] = trade.quantity;
+        }
+
+        private void feed(ConflatingIngress<Trade, ?> ingress) {
             var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-            var command = new ArrayList<>(List.of(java, "-jar", config.jar.toString(), "--report"));
+            var command = new ArrayList<>(List.of(java, "-jar", config.jar.path.toString(), "--report"));
             if (config.flush.equals("each")) command.add("--flush-each");
             command.add(config.csv.toString());
             try {
@@ -237,7 +281,9 @@ public final class ReplayBench {
                         trade.instrument = Integer.parseInt(line, first + 2, second, 10);
                         trade.price = Long.parseLong(line, second + 1, third, 10);
                         trade.quantity = Long.parseLong(line, third + 1, line.length(), 10);
-                        if (!ingress.submit(trade)) throw new IOException("rejected input line " + (received + 2));
+                        if (ingress != null && !ingress.submit(trade)) {
+                            throw new IOException("rejected input line " + (received + 2));
+                        }
                     }
                 }
                 if (!producer.waitFor(2, TimeUnit.SECONDS) || producer.exitValue() != 0) {
@@ -266,29 +312,34 @@ public final class ReplayBench {
         return 10_000 + Math.floorMod(symbol * 7919 + burst * (symbol % 5 + 1), 100_001);
     }
 
-    private static Path ensureReplayJar(Path output) throws Exception {
+    private static ReplayJar ensureReplayJar(Path output) throws Exception {
         String local = System.getProperty("replay.jar");
-        Path jar = local == null ? output.resolve("tickreplay-v1.1.0.jar") : Path.of(local).toAbsolutePath();
+        Path jar = local == null ? output.resolve("tickreplay-v" + VERSION + ".jar") : Path.of(local).toAbsolutePath();
         if (local == null && !Files.exists(jar)) {
             try (var client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL)
                     .connectTimeout(Duration.ofSeconds(10)).build()) {
                 var request = HttpRequest.newBuilder(URI.create(RELEASE)).timeout(Duration.ofSeconds(30)).build();
                 var response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
                 if (response.statusCode() != 200) throw new IOException("TickReplay download: " + response.statusCode());
-                verifyJar(response.body());
+                verifyJar(response.body(), false);
                 Files.write(jar, response.body());
             }
         }
-        verifyJar(Files.readAllBytes(jar));
-        return jar;
+        return new ReplayJar(jar, verifyJar(Files.readAllBytes(jar), local != null));
     }
 
-    private static void verifyJar(byte[] content) throws Exception {
+    private static String verifyJar(byte[] content, boolean allowBaseline) throws Exception {
         String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
-        if (!SHA256.equals(hash)) throw new IOException("TickReplay v1.1.0 checksum mismatch");
+        if (SHA256.equals(hash)) return VERSION;
+        if (allowBaseline && BASELINE_SHA256.equals(hash)) return "1.1.0";
+        throw new IOException("TickReplay checksum mismatch for v" + VERSION
+                + (allowBaseline ? " and v1.1.0" : ""));
     }
 
-    private record Config(SortSpec sort, String order, String flush, Path output, Path jar, Path csv, String[] names) {}
+    private record Config(SortSpec sort, String order, String flush, String target, String ingress, Path output,
+                          ReplayJar jar, Path csv, String[] names) {}
+
+    private record ReplayJar(Path path, String version) {}
 
     private static final class Trade {
         int instrument;

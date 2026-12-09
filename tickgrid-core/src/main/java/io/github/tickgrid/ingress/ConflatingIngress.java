@@ -3,6 +3,7 @@ package io.github.tickgrid.ingress;
 import org.jctools.queues.MpscArrayQueue;
 
 import java.lang.invoke.VarHandle;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -89,6 +90,7 @@ public final class ConflatingIngress<T, K> {
 
     private final KeyIndex<K> index;
     private final RowExtractor<T, K> extractor;
+    private final FixedSlotExtractor<T> fixedExtractor;
     private final int columnCount;
     private final ClearPolicy clearPolicy;
     private final TearProtection tearProtection;
@@ -141,10 +143,36 @@ public final class ConflatingIngress<T, K> {
                              RowExtractor<T, K> extractor,
                              ClearPolicy clearPolicy,
                              TearProtection tearProtection) {
+        this(capacity, columnCount, extractor, null, clearPolicy, tearProtection);
+    }
+
+    /** Extraction for feeds whose instrument IDs are permanent, dense row slots. */
+    public interface FixedSlotExtractor<T> {
+        int slot(T row);
+
+        /** Writes into the staging array, using the same contract as {@link RowExtractor#extract}. */
+        void extract(T row, long[] staging, int base);
+    }
+
+    /**
+     * Creates ingress for a fixed universe with slots in {@code [0, capacity)}. No key table is
+     * consulted. A slot belongs to the same instrument for the life of the ingress. Producers
+     * must still serialize writes for each slot. For rotating instruments, use keyed ingress.
+     */
+    public static <T> ConflatingIngress<T, Void> fixedSlots(int capacity, int columnCount,
+                                                          FixedSlotExtractor<T> extractor) {
+        return new ConflatingIngress<>(capacity, columnCount, null, Objects.requireNonNull(extractor),
+                ClearPolicy.BEFORE_COPY, TearProtection.SEQLOCK);
+    }
+
+    private ConflatingIngress(int capacity, int columnCount, RowExtractor<T, K> extractor,
+                             FixedSlotExtractor<T> fixedExtractor, ClearPolicy clearPolicy,
+                             TearProtection tearProtection) {
         if (capacity < 1) throw new IllegalArgumentException("capacity must be positive");
         if (columnCount < 1) throw new IllegalArgumentException("columnCount must be positive");
-        this.index = new KeyIndex<>(capacity);
+        this.index = fixedExtractor == null ? new KeyIndex<>(capacity) : null;
         this.extractor = extractor;
+        this.fixedExtractor = fixedExtractor;
         this.columnCount = columnCount;
         this.clearPolicy = clearPolicy;
         this.tearProtection = tearProtection;
@@ -161,14 +189,15 @@ public final class ConflatingIngress<T, K> {
         this.pending = new MpscArrayQueue<>(nextPowerOfTwo(capacity * 4));
 
         this.boxedSlots = new Integer[capacity];
-        this.boxedRetires = new Integer[capacity];
+        int retirementCapacity = index == null ? 0 : capacity;
+        this.boxedRetires = new Integer[retirementCapacity];
         for (int i = 0; i < capacity; i++) {
             boxedSlots[i] = i;                          // outside Integer.valueOf's cache on purpose
-            boxedRetires[i] = -(i + 1);
         }
+        for (int i = 0; i < retirementCapacity; i++) boxedRetires[i] = -(i + 1);
 
-        this.retiredSlots = new int[capacity];
-        this.retiredEpochs = new int[capacity];
+        this.retiredSlots = new int[retirementCapacity];
+        this.retiredEpochs = new int[retirementCapacity];
     }
 
     // ------------------------------------------------------------------ produce
@@ -179,11 +208,11 @@ public final class ConflatingIngress<T, K> {
      * <p>Lock-free, non-blocking, and allocation-free once the key has been seen. Safe from any
      * thread, subject to the single-writer-per-key contract on this class.
      *
-     * @return {@code false} if the row was dropped because key capacity is exhausted
+     * @return {@code false} if the row has an out-of-range fixed slot or keyed capacity is exhausted
      */
     public boolean submit(T row) {
-        final int slot = index.getOrCreate(extractor.key(row));
-        if (slot < 0) {
+        final int slot = index == null ? fixedExtractor.slot(row) : index.getOrCreate(extractor.key(row));
+        if (slot < 0 || slot >= boxedSlots.length) {
             rejected.increment();
             return false;
         }
@@ -196,10 +225,10 @@ public final class ConflatingIngress<T, K> {
             final int v = seq.getPlain(slot);
             seq.set(slot, v + 1);                       // odd: write in progress
             VarHandle.storeStoreFence();                // ...and it must land before the payload
-            extractor.extract(row, staging, base);
+            extract(row, base);
             seq.set(slot, v + 2);                       // even: release-publishes the payload
         } else {
-            extractor.extract(row, staging, base);
+            extract(row, base);
             // No seqlock, but still a release. Without one the payload is published by nothing at
             // all: a producer whose dirty CAS fails does not enqueue, and a failed compareAndSet
             // carries only volatile-read semantics, so these plain stores never reach the drain.
@@ -222,6 +251,11 @@ public final class ConflatingIngress<T, K> {
         return true;
     }
 
+    private void extract(T row, int base) {
+        if (index == null) fixedExtractor.extract(row, staging, base);
+        else extractor.extract(row, staging, base);
+    }
+
     /**
      * Retires {@code key}: its row leaves the store on the next drain, and its slot is reissued to
      * a later instrument once {@link #reclaim} can show no snapshot still lists it.
@@ -234,8 +268,10 @@ public final class ConflatingIngress<T, K> {
      * key, or serialise it with those submits.
      *
      * @return {@code false} if the key held no slot, so there was nothing to retire
+     * @throws UnsupportedOperationException for fixed-slot ingress
      */
     public boolean retire(K key) {
+        if (index == null) throw new UnsupportedOperationException("fixed slots cannot be retired");
         final int slot = index.retire(key);
         if (slot < 0) return false;
         if (!pending.offer(boxedRetires[slot])) {
@@ -392,11 +428,11 @@ public final class ConflatingIngress<T, K> {
      * strongest argument for hand-rolling a primitive MPSC queue.
      */
     public long footprintBytes() {
-        final long capacity = index.capacity();
+        final long capacity = boxedSlots.length;
         final long stagingBytes = (long) staging.length * 8L;
         final long flagBytes = capacity * 8L;                       // seq + dirty, 4 bytes each
-        final long boxBytes = capacity * 40L;                       // Integer object + array slot, x2
-        final long retireBytes = capacity * 8L;                     // parked slot + epoch
+        final long boxBytes = (capacity + boxedRetires.length) * 20L; // Integer object + array slot
+        final long retireBytes = (long) retiredSlots.length * 8L;    // parked slot + epoch
         final long queueBytes = (long) pending.capacity() * 4L;
         return stagingBytes + flagBytes + boxBytes + retireBytes + queueBytes;
     }
@@ -408,7 +444,8 @@ public final class ConflatingIngress<T, K> {
     public long tearRetryCount()  { return tearRetries.sum(); }
     public long drainCallCount()  { return drainCalls; }
     public long budgetExpiredCount() { return budgetExpirations; }
-    public int  keyCount()        { return index.size(); }
+    /** Number of mapped keys, or the configured universe size for fixed slots. */
+    public int  keyCount()        { return index == null ? boxedSlots.length : index.size(); }
     /** Keys passed to {@link #retire}. */
     public long retiredCount()    { return retired.sum(); }
     /** Retirements the drain has carried into the store. */
@@ -417,7 +454,11 @@ public final class ConflatingIngress<T, K> {
     public long reclaimedCount()  { return reclaimed; }
     /** Slots removed but not yet provably off screen. Should sit near zero on a running grid. */
     public int  awaitingReclaim() { return retiredCount; }
-    public KeyIndex<K> keyIndex() { return index; }
+    /** @throws UnsupportedOperationException for fixed-slot ingress */
+    public KeyIndex<K> keyIndex() {
+        if (index == null) throw new UnsupportedOperationException("fixed slots have no key index");
+        return index;
+    }
 
     /**
      * Messages received per row applied. This is the number that justifies the architecture — the

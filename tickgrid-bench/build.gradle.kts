@@ -82,6 +82,8 @@ tasks.register<JavaExec>("replayBench") {
     systemProperty("replay.rows", providers.gradleProperty("replayRows").getOrElse("120000"))
     systemProperty("replay.sort", providers.gradleProperty("replaySort").getOrElse("symbol"))
     systemProperty("replay.flush", providers.gradleProperty("replayFlush").getOrElse("buffered"))
+    systemProperty("replay.target", providers.gradleProperty("replayTarget").getOrElse("grid"))
+    systemProperty("replay.ingress", providers.gradleProperty("replayIngress").getOrElse("fixed"))
     systemProperty("replay.output", providers.gradleProperty("replayOutput")
         .orElse(layout.buildDirectory.dir("replay-bench").map { it.asFile.absolutePath }).get())
     providers.gradleProperty("tickReplayJar").orNull?.let { systemProperty("replay.jar", it) }

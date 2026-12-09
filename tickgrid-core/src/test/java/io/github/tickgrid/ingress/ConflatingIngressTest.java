@@ -92,6 +92,37 @@ class ConflatingIngressTest {
         assertEquals(0, in.drainAll((s, v, c) -> { }), "an unchanged row must not be re-applied");
     }
 
+    @Test
+    void fixedSlotsConflateInPlaceAndRejectOutOfRangeIds() {
+        record Update(int slot, long value) {}
+        var in = ConflatingIngress.fixedSlots(4, 2, new ConflatingIngress.FixedSlotExtractor<Update>() {
+            @Override public int slot(Update row) { return row.slot(); }
+
+            @Override public void extract(Update row, long[] staging, int base) {
+                staging[base] = row.slot();
+                staging[base + 1] = row.value();
+            }
+        });
+        assertTrue(in.submit(new Update(3, 100)));
+        assertTrue(in.submit(new Update(1, 10)));
+        assertTrue(in.submit(new Update(3, 150)));
+        assertFalse(in.submit(new Update(-1, 50)));
+        assertFalse(in.submit(new Update(4, 50)));
+        assertEquals(2, in.backlog());
+        long[] values = new long[4];
+        assertEquals(2, in.drainAll((slot, row, columns) -> {
+            assertEquals(slot, row[0]);
+            values[slot] = row[1];
+        }));
+        assertArrayEquals(new long[]{0, 10, 0, 150}, values);
+        assertEquals(3, in.submittedCount());
+        assertEquals(2, in.rejectedCount());
+        assertEquals(0, in.reclaim(1));
+        assertEquals(4, in.keyCount());
+        assertThrows(UnsupportedOperationException.class, in::keyIndex);
+        assertThrows(UnsupportedOperationException.class, () -> in.retire(null));
+    }
+
     // ------------------------------------------------------------ the handshake
 
     /**

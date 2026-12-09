@@ -35,6 +35,10 @@ from a warm Gradle daemon — the build competes for the cores you are trying to
 See the [TickReplay benchmark](BENCHMARKS.md#tickreplay-burst-benchmark) for the recording, metrics,
 and reproduction options.
 
+Feeds with permanent, dense instrument IDs can use `ConflatingIngress.fixedSlots(...)` to submit
+directly to those row slots. Resolve display dictionary ordinals once when subscribing to the
+instruments, as the replay adapter does. Use keyed ingress for an instrument universe that rotates.
+
 ### Layout
 
 | module | published | contains |
