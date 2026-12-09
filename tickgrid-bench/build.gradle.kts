@@ -14,6 +14,8 @@ javafx {
 dependencies {
     implementation(project(":tickgrid-core"))
     implementation(libs.hdrhistogram)
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.launcher)
 }
 
 /**
@@ -83,6 +85,7 @@ tasks.register<JavaExec>("replayBench") {
     systemProperty("replay.sort", providers.gradleProperty("replaySort").getOrElse("symbol"))
     systemProperty("replay.flush", providers.gradleProperty("replayFlush").getOrElse("buffered"))
     systemProperty("replay.target", providers.gradleProperty("replayTarget").getOrElse("grid"))
+    systemProperty("replay.decoder", providers.gradleProperty("replayDecoder").getOrElse("bytes"))
     systemProperty("replay.ingress", providers.gradleProperty("replayIngress").getOrElse("fixed"))
     systemProperty("replay.output", providers.gradleProperty("replayOutput")
         .orElse(layout.buildDirectory.dir("replay-bench").map { it.asFile.absolutePath }).get())

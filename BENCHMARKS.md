@@ -16,6 +16,8 @@ Pass `-PreplayJfr=/absolute/path/to/consumer.jfr` to profile the consumer JVM an
 `-PreplayProducerJfr=/absolute/path/to/producer.jfr` to profile TickReplay.
 Use `-PreplayIngress=keyed` for the String-keyed feed, or `-PreplayTarget=decode` to measure the
 same CSV decoder with no grid attached. Grid runs default to fixed slots.
+Both targets default to the reusable byte decoder. Use `-PreplayDecoder=lines` for the original
+line decoder and to reproduce the experiments before the decoder comparison below.
 
 Results go to `tickgrid-bench/build/replay-bench` or the directory set by `-PreplayOutput`.
 Use separate directories for repeated or comparative runs.
@@ -152,6 +154,32 @@ with the 1.1.2 JAR supplied through `-PtickReplayJar`.
 
 Each run used the same 2.5-million-trade recording. A separate full-grid run with 1.1.3 applied every
 trade, measured 208.70 ms worst receiver lag, and recorded seven drain-budget expirations.
+
+### Decoding the trade stream from bytes
+
+With read-ahead active, a receiver profile attributed roughly 160 MB of sampled allocation weight
+to reading and creating strings in the line decoder. The benchmark now parses ASCII integers
+directly out of a reusable 64 KiB byte buffer. The original line decoder is available as a control.
+The byte decoder expects the benchmark fixture's integer fields, `S`-prefixed instrument IDs and
+the canonical LF record separator emitted by TickReplay.
+
+```sh
+./gradlew :tickgrid-bench:replayBench -PreplayRows=500000 -PreplaySort=price -PreplayTarget=decode -PreplayDecoder=lines
+./gradlew :tickgrid-bench:replayBench -PreplayRows=500000 -PreplaySort=price -PreplayTarget=decode -PreplayDecoder=bytes
+```
+
+Both modes measure receiver arrival after decoding the complete record and use the same
+TickReplay 1.1.3 JAR. Five interleaved runs per mode on the same Windows machine used identical
+2.5-million-trade CSVs.
+
+| Worst decode-only receiver lag | Line decoder | Byte decoder |
+|---|---:|---:|
+| Median | 137.21 ms | 70.98 ms |
+| Range | 113.81–155.04 ms | 63.86–89.28 ms |
+
+A field-by-field check matched all 2.5 million decoded trades. The byte decoder's follow-up
+profile recorded zero allocation samples in the feed stacks. A separate full-grid smoke run
+applied every trade, with 125.12 ms worst receiver lag and 41 drain-budget expirations.
 
 ## TableView benchmark
 

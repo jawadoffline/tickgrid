@@ -1,5 +1,6 @@
 package io.github.tickgrid.bench;
 
+import io.github.tickgrid.bench.ReplayDecoder.Trade;
 import io.github.tickgrid.ingress.ConflatingIngress;
 import io.github.tickgrid.ingress.RowExtractor;
 import io.github.tickgrid.render.GridColumn;
@@ -17,9 +18,7 @@ import javafx.scene.Scene;
 import javafx.stage.Stage;
 import org.HdrHistogram.Histogram;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -39,7 +38,6 @@ import java.util.concurrent.locks.LockSupport;
 
 /** A TickReplay producer process feeding the real TickGrid control on a JavaFX desktop. */
 public final class ReplayBench {
-    private static final String HEADER = "timestamp_ms,symbol,price,quantity";
     private static final String VERSION = "1.1.3";
     private static final String RELEASE = "https://github.com/jawadoffline/tickreplay/releases/download/v"
             + VERSION + "/tickreplay.jar";
@@ -61,8 +59,9 @@ public final class ReplayBench {
                 throw new IOException("decoder did not complete the replay", Benchmark.failure);
             }
             String result = String.format(Locale.ROOT, """
-                    {"target":"decode","tickreplay":"%s","received":%d,"receiver_lag_max_ms":%.3f}
-                    """, Benchmark.config.jar.version, decoder.received, decoder.burstLagNanos / 1e6);
+                    {"target":"decode","decoder":"%s","tickreplay":"%s","received":%d,"receiver_lag_max_ms":%.3f}
+                    """, Benchmark.config.decoder, Benchmark.config.jar.version, decoder.received,
+                    decoder.burstLagNanos / 1e6);
             Files.writeString(Benchmark.config.output.resolve("summary.json"), result);
             System.out.print(result);
             return;
@@ -106,6 +105,10 @@ public final class ReplayBench {
             if (!target.equals("grid") && !target.equals("decode")) {
                 throw new IllegalArgumentException("replayTarget must be grid or decode");
             }
+            String decoder = System.getProperty("replay.decoder", "bytes");
+            if (!decoder.equals("bytes") && !decoder.equals("lines")) {
+                throw new IllegalArgumentException("replayDecoder must be bytes or lines");
+            }
             String ingress = System.getProperty("replay.ingress", "fixed");
             if (!ingress.equals("fixed") && !ingress.equals("keyed")) {
                 throw new IllegalArgumentException("replayIngress must be fixed or keyed");
@@ -115,7 +118,7 @@ public final class ReplayBench {
             Path csv = output.resolve("trades.csv");
             String[] names = new String[symbols];
             try (var writer = Files.newBufferedWriter(csv, StandardCharsets.US_ASCII)) {
-                writer.write(HEADER + "\n");
+                writer.write(ReplayDecoder.HEADER + "\n");
                 for (int i = 0; i < symbols; i++) {
                     names[i] = "S" + Integer.toString(1_000_000 + i).substring(1);
                     writer.write(i * 1600L / symbols + "," + names[i] + "," + price(i, 0) + ",3\n");
@@ -127,7 +130,7 @@ public final class ReplayBench {
                     }
                 }
             }
-            config = new Config(sort, order, flush, target, ingress, output, ensureReplayJar(output), csv, names);
+            config = new Config(sort, order, flush, target, decoder, ingress, output, ensureReplayJar(output), csv, names);
         }
 
         @Override
@@ -208,10 +211,11 @@ public final class ReplayBench {
                         frames.addFirst("offset_ns,frame_gap_ns,pending,applied,drain_timeouts");
                         Files.write(config.output.resolve("frames.csv"), frames);
                         String result = String.format(Locale.ROOT, """
-                                {"sort":"%s","flush":"%s","ingress":"%s","tickreplay":"%s","received":%d,"applied":%d,\
+                                {"sort":"%s","flush":"%s","ingress":"%s","decoder":"%s","tickreplay":"%s",\
+                                "received":%d,"applied":%d,\
                                 "peak_pending":%d,"drain_timeouts":%d,"receiver_lag_max_ms":%.3f,\
                                 "frame_p95_ms":%.3f,"view_samples":%d,"view_p50_ms":%.3f,"view_p95_ms":%.3f}
-                                """, config.order, config.flush, config.ingress, config.jar.version,
+                                """, config.order, config.flush, config.ingress, config.decoder, config.jar.version,
                                 received, ingress.appliedCount(),
                                 peakPending, ingress.budgetExpiredCount() - firstExpirations, burstLagNanos / 1e6,
                                 frameTimes.getValueAtPercentile(95) / 1e6, viewTimes.getTotalCount(),
@@ -271,29 +275,22 @@ public final class ReplayBench {
                         .redirectError(config.output.resolve("tickreplay.json").toFile()).start();
                 var trade = new Trade();
                 long origin = 0;
-                try (var reader = new BufferedReader(new InputStreamReader(
-                        producer.getInputStream(), StandardCharsets.US_ASCII))) {
-                    if (!HEADER.equals(reader.readLine())) throw new IOException("invalid TickReplay header");
-                    for (String line; (line = reader.readLine()) != null; received++) {
-                        int first = line.indexOf(',');
-                        int second = line.indexOf(',', first + 1);
-                        int third = line.indexOf(',', second + 1);
-                        long timestamp = Long.parseLong(line, 0, first, 10);
+                try (var input = producer.getInputStream()) {
+                    ReplayDecoder reader = ReplayDecoder.open(input, config.decoder.equals("bytes"));
+                    while (reader.next(trade)) {
                         long now = System.nanoTime();
                         if (received == 0) origin = now;
-                        if (timestamp >= FIRST_BURST_MS) {
+                        if (trade.timestamp >= FIRST_BURST_MS) {
                             if (!measuring) {
                                 measureFrom = now;
                                 measuring = true;
                             }
-                            burstLagNanos = Math.max(burstLagNanos, now - origin - timestamp * 1_000_000);
+                            burstLagNanos = Math.max(burstLagNanos, now - origin - trade.timestamp * 1_000_000);
                         }
-                        trade.instrument = Integer.parseInt(line, first + 2, second, 10);
-                        trade.price = Long.parseLong(line, second + 1, third, 10);
-                        trade.quantity = Long.parseLong(line, third + 1, line.length(), 10);
                         if (ingress != null && !ingress.submit(trade)) {
                             throw new IOException("rejected input line " + (received + 2));
                         }
+                        received++;
                     }
                 }
                 if (!producer.waitFor(2, TimeUnit.SECONDS) || producer.exitValue() != 0) {
@@ -302,6 +299,7 @@ public final class ReplayBench {
             } catch (Exception exception) {
                 failure = exception;
             } finally {
+                if (producer != null && producer.isAlive()) producer.destroyForcibly();
                 endedAt = System.nanoTime();
             }
         }
@@ -347,14 +345,10 @@ public final class ReplayBench {
                 + (allowBaseline ? " or a supported baseline release" : ""));
     }
 
-    private record Config(SortSpec sort, String order, String flush, String target, String ingress, Path output,
+    private record Config(SortSpec sort, String order, String flush, String target, String decoder,
+                          String ingress, Path output,
                           ReplayJar jar, Path csv, String[] names) {}
 
     private record ReplayJar(Path path, String version) {}
 
-    private static final class Trade {
-        int instrument;
-        long price;
-        long quantity;
-    }
 }
