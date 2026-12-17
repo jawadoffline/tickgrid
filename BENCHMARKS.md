@@ -240,7 +240,18 @@ A separate full-grid run passed the same four tail checks and applied all 2.5 mi
 ## TableView benchmark
 
 Intel HD 620 laptop, JDK 21.0.11, JavaFX 21.0.5, D3D pipeline, 1180x720 window (~45 rows visible).
-3s warmup + 5s measured per rate, each implementation in a fresh JVM. `./bench.sh`
+3s warmup + 5s measured per rate, each implementation in a fresh JVM.
+From the repository root in a desktop session, run the default 5,000-instrument matrix:
+
+```sh
+./gradlew :tickgrid-bench:bench --no-parallel
+```
+
+For the concentrated book comparison, run:
+
+```sh
+./gradlew :tickgrid-bench:bench --no-parallel -Prows=200 -Prates=100000,500000,1000000 -Pimpls="tickgrid tableview-batched"
+```
 
 Three implementations, same feed, same columns, same fixed row height:
 
